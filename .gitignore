@@ -1,0 +1,19 @@
+# Keys (never commit private keys)
+*.pem
+keys/
+
+# Env files
+.env
+.env.local
+
+# Go build artifacts
+/bin/
+/tmp/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store

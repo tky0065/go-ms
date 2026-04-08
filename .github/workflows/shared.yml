@@ -1,0 +1,68 @@
+# CI/CD — shared library
+# Déclenché quand shared/ change → publie un nouveau tag git v*
+# Les services récupèrent ensuite la nouvelle version avec : go get github.com/tky0065/go-ms-shared@latest
+
+name: shared-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'shared/**'
+      - '.github/workflows/shared.yml'
+  pull_request:
+    paths:
+      - 'shared/**'
+
+jobs:
+  lint-and-test:
+    name: Lint & Test shared
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: shared/go.sum
+
+      - name: go vet
+        working-directory: shared
+        run: go vet ./...
+
+      - name: Tests
+        working-directory: shared
+        run: go test -race -count=1 ./...
+
+  # Publie un tag automatique sur chaque push sur main qui touche shared/
+  # Convention : shared/VERSION contient la version semver (ex: v0.2.0)
+  tag-release:
+    name: Tag new release
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(cat shared/VERSION 2>/dev/null || echo "v0.1.0")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create tag if not exists
+        run: |
+          VERSION=${{ steps.version.outputs.version }}
+          if git rev-parse "$VERSION" >/dev/null 2>&1; then
+            echo "Tag $VERSION already exists — skipping"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag "$VERSION"
+            git push origin "$VERSION"
+            echo "✅ Tagged $VERSION"
+          fi

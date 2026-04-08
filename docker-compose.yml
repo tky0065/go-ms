@@ -1,0 +1,189 @@
+version: "3.9"
+
+services:
+  # ─── Databases ───────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: go-ms-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secret}
+      POSTGRES_DB: ${POSTGRES_DB:-go_ms}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-admin}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mongo:
+    image: mongo:7
+    container_name: go-ms-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-secret}
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ─── Kafka ───────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: go-ms-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: go-ms-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # ─── Services ────────────────────────────────────────────────
+  user-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.local-build
+      args:
+        SERVICE: user-service
+    container_name: go-ms-user
+    env_file: ./user-service/.env
+    environment:
+      # Override localhost addresses for Docker networking
+      DB_DSN: postgres://admin:secret@go-ms-postgres:5432/users_db?sslmode=disable
+    ports:
+      - "3001:3001"
+      - "50051:50051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  project-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.local-build
+      args:
+        SERVICE: project-service
+    container_name: go-ms-project
+    env_file: ./project-service/.env
+    environment:
+      DB_DSN: postgres://admin:secret@go-ms-postgres:5432/projects_db?sslmode=disable
+      USER_GRPC_ADDR: go-ms-user:50051
+    ports:
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3002/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  task-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.local-build
+      args:
+        SERVICE: task-service
+    container_name: go-ms-task
+    env_file: ./task-service/.env
+    environment:
+      MONGO_URI: mongodb://admin:secret@go-ms-mongo:27017/tasks_db?authSource=admin
+      KAFKA_BROKERS: go-ms-kafka:29092
+    ports:
+      - "3003:3003"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3003/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.local-build
+      args:
+        SERVICE: notification-service
+    container_name: go-ms-notification
+    env_file: ./notification-service/.env
+    environment:
+      MONGO_URI: mongodb://admin:secret@go-ms-mongo:27017/notifications_db?authSource=admin
+      KAFKA_BROKERS: go-ms-kafka:29092
+    depends_on:
+      mongo:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.local-build
+      args:
+        SERVICE: api-gateway
+    container_name: go-ms-gateway
+    env_file: ./api-gateway/.env
+    environment:
+      USER_SERVICE_URL: http://go-ms-user:3001
+      PROJECT_SERVICE_URL: http://go-ms-project:3002
+      TASK_SERVICE_URL: http://go-ms-task:3003
+    ports:
+      - "8000:8000"
+    depends_on:
+      user-service:
+        condition: service_healthy
+      project-service:
+        condition: service_healthy
+      task-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  mongo_data:

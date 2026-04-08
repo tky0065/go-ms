@@ -1,0 +1,88 @@
+# CI/CD — project-service
+# Déclenché quand project-service/ ou shared/ change.
+# Construit, teste, et pousse une image Docker vers GHCR.
+# Déploiement indépendant des autres services.
+
+name: project-service-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'project-service/**'
+      - 'shared/**'
+      - '.github/workflows/project-service.yml'
+  pull_request:
+    paths:
+      - 'project-service/**'
+      - 'shared/**'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/go-ms-project-service
+
+jobs:
+  test:
+    name: Test project-service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          # Cache basé sur le service + shared
+          cache-dependency-path: |
+            project-service/go.sum
+            shared/go.sum
+
+      - name: go vet
+        # GOWORK=off pour simuler le build multi-repo (shared via replace)
+        run: GOWORK=off go vet -modfile=project-service/go.mod ./project-service/...
+        env:
+          GOFLAGS: ''
+
+      - name: Tests
+        run: |
+          # En CI on utilise go.work (shared disponible localement)
+          go test -race -count=1 ./project-service/...
+
+  build-and-push:
+    name: Docker build & push
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          # Le Dockerfile de chaque service utilise GOWORK=off
+          # et télécharge go-ms-shared directement depuis GitHub
+          context: ${{ github.workspace }}/project-service
+          file: ${{ github.workspace }}/project-service/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

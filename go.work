@@ -1,0 +1,10 @@
+go 1.25.5
+
+use (
+	./api-gateway
+	./notification-service
+	./project-service
+	./shared
+	./task-service
+	./user-service
+)

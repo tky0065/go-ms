@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package project;
+
+option go_package = "github.com/yacoubakone/go-ms-shared/proto/project;projectpb";
+
+service ProjectService {
+  rpc GetProject(GetProjectRequest) returns (ProjectResponse);
+}
+
+message GetProjectRequest {
+  string id = 1;
+}
+
+message ProjectResponse {
+  string id = 1;
+  string name = 2;
+  string owner_id = 3;
+  string status = 4;
+}
